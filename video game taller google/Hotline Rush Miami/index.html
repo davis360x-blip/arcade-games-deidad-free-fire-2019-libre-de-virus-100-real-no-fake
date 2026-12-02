@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HOTLINE RUSH MIAMI // 1993</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="vhs-grid" aria-hidden="true"></div>
+  <div class="crt-scanlines" aria-hidden="true"></div>
+
+  <main class="doom-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span id="hud-score-tag" class="brand-tag">SCORE 00000 • x1 • ENEMIGOS 08</span>
+        <h1 class="brand-title">HOTLINE RUSH MIAMI</h1>
+      </div>
+      <div class="top-actions">
+        <a class="neon-btn neon-btn--small" href="../Miami Breaker/index.html" style="text-decoration: none;" aria-label="Volver al menú de selección de juego">
+          JUEGOS
+        </a>
+        <button id="btn-sound" class="neon-btn neon-btn--small" type="button" aria-label="Activar o silenciar efectos">
+          AUDIO: ON
+        </button>
+        <button id="btn-music" class="neon-btn neon-btn--small" type="button" aria-label="Cargar música local de fondo">
+          MÚSICA
+        </button>
+        <button id="btn-map" class="neon-btn neon-btn--small" type="button" aria-label="Mostrar u ocultar minimapa">
+          MAPA
+        </button>
+        <button id="btn-pause" class="neon-btn neon-btn--small" type="button" aria-label="Pausar juego">
+          PAUSA
+        </button>
+        <input id="music-input" type="file" accept="audio/*" multiple hidden>
+      </div>
+    </header>
+
+    <!-- Visor 3D Raycasting estilo DOOM 1993 -->
+    <section class="viewport-frame" aria-label="Visor 3D del juego">
+      <canvas
+        id="doom-canvas"
+        width="320"
+        height="200"
+        aria-label="Pantalla principal de Hotline Rush Miami"
+      ></canvas>
+
+      <div id="prompt-hint" class="prompt-hint is-hidden" aria-live="polite">
+        PULSA [E] PARA ABRIR PUERTA
+      </div>
+
+      <!-- Menú inicial / Selección de Máscara / Pausa -->
+      <div id="game-overlay" class="overlay is-visible" role="dialog" aria-modal="false">
+        <div class="overlay-card">
+          <p id="overlay-kicker" class="overlay-kicker">50 BLESSINGS // ASALTO 3D</p>
+          <h2 id="overlay-title" class="overlay-title">ELIGE TU MÁSCARA</h2>
+          <p id="overlay-subtitle" class="overlay-subtitle">
+            WASD mover • Ratón o ←/→ girar • Clic/Espacio atacar • E abrir puertas
+          </p>
+
+          <div id="mask-selector" class="mask-grid" role="group" aria-label="Seleccionar máscara">
+            <button class="mask-btn is-active" type="button" data-mask="richard">
+              <span class="mask-name">RICHARD (GALLO)</span>
+              <span class="mask-perk">Equilibrado • Bate + Pistola</span>
+            </button>
+            <button class="mask-btn" type="button" data-mask="tony">
+              <span class="mask-name">TONY (TIGRE)</span>
+              <span class="mask-perk">Rápido • Puños Letales</span>
+            </button>
+            <button class="mask-btn" type="button" data-mask="brandon">
+              <span class="mask-name">BRANDON (PANTERA)</span>
+              <span class="mask-perk">Velocidad Extrema • Rush</span>
+            </button>
+            <button class="mask-btn" type="button" data-mask="mark">
+              <span class="mask-name">MARK (OSO)</span>
+              <span class="mask-perk">Tanque • Subfusil + Escopeta</span>
+            </button>
+          </div>
+
+          <div class="overlay-actions">
+            <button id="btn-primary" class="neon-btn neon-btn--primary" type="button">
+              ENTRAR AL EDIFICIO
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Barra inferior clásica estilo DOOM 1993 -->
+    <section class="doom-hud" aria-label="Estado del jugador">
+      <div class="hud-slot">
+        <span class="hud-label">SALUD</span>
+        <strong id="hud-health" class="hud-value">100%</strong>
+      </div>
+      <div class="hud-slot">
+        <span class="hud-label">MUNI</span>
+        <strong id="hud-ammo" class="hud-value">24</strong>
+      </div>
+      <div class="hud-face-box" aria-label="Máscara equipada">
+        <canvas id="hud-face" width="48" height="48"></canvas>
+      </div>
+      <div class="hud-slot">
+        <span class="hud-label">ARMA</span>
+        <strong id="hud-weapon" class="hud-value">PISTOLA</strong>
+      </div>
+      <div class="hud-slot">
+        <span class="hud-label">PISO</span>
+        <strong id="hud-floor" class="hud-value">01</strong>
+      </div>
+    </section>
+
+    <!-- Selector rápido de armas -->
+    <nav class="weapon-bar" aria-label="Armas disponibles">
+      <button class="weapon-chip" type="button" data-weapon="0">1: BATE</button>
+      <button class="weapon-chip is-active" type="button" data-weapon="1">2: PISTOLA</button>
+      <button class="weapon-chip" type="button" data-weapon="2">3: ESCOPETA</button>
+      <button class="weapon-chip" type="button" data-weapon="3">4: UZI</button>
+    </nav>
+
+    <!-- Controles táctiles Mobile-First -->
+    <section class="touch-pad" aria-label="Controles táctiles">
+      <div class="dpad">
+        <button id="btn-turn-left" class="touch-btn" type="button" aria-label="Girar izquierda">↶</button>
+        <button id="btn-forward" class="touch-btn" type="button" aria-label="Avanzar">▲</button>
+        <button id="btn-turn-right" class="touch-btn" type="button" aria-label="Girar derecha">↷</button>
+        <button id="btn-strafe-left" class="touch-btn" type="button" aria-label="Desplazar izquierda">◀</button>
+        <button id="btn-backward" class="touch-btn" type="button" aria-label="Retroceder">▼</button>
+        <button id="btn-strafe-right" class="touch-btn" type="button" aria-label="Desplazar derecha">▶</button>
+      </div>
+      <div class="action-pad">
+        <button id="btn-fire" class="touch-btn touch-btn--fire" type="button" aria-label="Atacar o disparar">
+          DISPARO
+        </button>
+        <button id="btn-door" class="touch-btn touch-btn--door" type="button" aria-label="Abrir puerta">
+          PUERTA
+        </button>
+      </div>
+    </section>
+
+    <footer class="controls-hint">
+      <span>MOVER: W A S D</span>
+      <span>GIRAR: RATÓN (CLIC EN VISOR) o ← / →</span>
+      <span>ATACAR: CLIC / ESPACIO • PUERTA: E • ARMAS: 1-4</span>
+    </footer>
+  </main>
+
+  <script defer src="js/textures.js"></script>
+  <script defer src="js/audio.js"></script>
+  <script defer src="js/raycaster.js"></script>
+  <script defer src="js/combat.js"></script>
+  <script defer src="js/main.js"></script>
+</body>
+</html>
