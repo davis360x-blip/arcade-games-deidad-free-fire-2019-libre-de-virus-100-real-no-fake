@@ -87,12 +87,16 @@
         <button id="btn-sound" class="neon-btn neon-btn--small" type="button" aria-label="Activar o silenciar sonido">
           AUDIO: ON
         </button>
+        <button id="btn-load-folders" class="neon-btn neon-btn--small neon-btn--music" type="button" aria-label="Cargar carpetas musica y modo imposible">
+          CARPETAS AUDIO
+        </button>
         <button id="btn-shuffle-music" class="neon-btn neon-btn--small neon-btn--music" type="button" aria-label="Reproducción aleatoria de música desde tus archivos">
           REPRODUCCIÓN ALEATORIA DE MÚSICA
         </button>
         <button id="btn-pause" class="neon-btn neon-btn--small" type="button" aria-label="Pausar juego">
           PAUSA
         </button>
+        <input id="music-folder-input" type="file" webkitdirectory directory multiple hidden>
         <input id="music-file-input" type="file" accept="audio/*" multiple hidden>
       </div>
     </header>

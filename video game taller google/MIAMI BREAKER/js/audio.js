@@ -1,12 +1,39 @@
 /**
  * MIAMI BREAKER — Motor de Audio Hotline Miami + Reproductores Locales
  * - Efectos de sonido arcade (Web Audio API)
- * - Playlist normal (carpeta musica) y playlist exclusiva (carpeta modo imposible)
+ * - Playlist normal (carpeta "musica") para Fácil / Normal / Difícil
+ * - Playlist exclusiva (carpeta "modo imposible") solo para Modo Imposible
+ * - Efecto distante ("a lo lejos") al perder (Game Over)
  */
 (function (global) {
   "use strict";
 
   const MUTE_STORAGE_KEY = "miami_breaker_muted";
+  const AUDIO_EXT_REGEX = /\.(mp3|wav|ogg|m4a|flac|aac|webm|opus)$/i;
+
+  const DEFAULT_PLAYLISTS = {
+    normal: [
+      "Baby Hotline - Jack Stauber's Micropop.m4a",
+      "drain you - Fried By Fluoride.m4a",
+      "edgy - luvwillow (1).m4a",
+      "edgy - luvwillow (2).m4a",
+      "edgy - luvwillow.m4a",
+      "Nope your too late i already died - wifiskeleton, i wanna be a jack-o-lantern.m4a",
+      "Roller Mobster - RudolVe.m4a",
+      "so bitter - spedup - Stxlkin.m4a",
+      "The Love I Lost - Fried By Fluoride.m4a",
+      "Turbo Killer - Carpenter Brut.m4a"
+    ],
+    impossible: [
+      "Roller Mobster - RudolVe.m4a",
+      "Turbo Killer - Carpenter Brut.m4a"
+    ]
+  };
+
+  const FOLDER_PATHS = {
+    normal: "musica",
+    impossible: "modo imposible"
+  };
 
   class HotlineAudio {
     constructor() {
@@ -16,23 +43,53 @@
       this.noiseBuffer = null;
       this.muted = this.loadMuteState();
 
-      // Dos listas separadas: "normal" y "impossible"
+      // Dos listas estrictamente separadas: "normal" (musica) y "impossible" (modo imposible)
       this.playlists = {
         normal: [],
         impossible: []
       };
       this.activeMode = "normal";
       this.currentTrackIndex = -1;
+      this.currentTrackCorsSafe = false;
+
       this.bgmAudio = new global.Audio();
       this.bgmAudio.preload = "auto";
       this.bgmVolume = 0.45;
+      this.distantVolume = 0.10;
+      this.distantMode = false;
       this.bgmAudio.volume = this.muted ? 0 : this.bgmVolume;
       this.bgmAudio.muted = this.muted;
       this.onTrackChange = null;
+      this.onPlaylistsLoaded = null;
+
+      // Nodos Web Audio para el efecto distante / apagado ("a lo lejos")
+      this.bgmSourceNode = null;
+      this.bgmHighpass = null;
+      this.bgmLowpass = null;
+      this.bgmDryGain = null;
+      this.bgmEchoDelay = null;
+      this.bgmEchoFeedback = null;
+      this.bgmEchoFilter = null;
+      this.bgmWetGain = null;
+      this.bgmMasterGain = null;
 
       this.bgmAudio.addEventListener("ended", () => {
         this.playRandomTrack(this.activeMode);
       });
+
+      this.bgmAudio.addEventListener("error", () => {
+        const list = this.playlists[this.activeMode];
+        if (!list || list.length === 0 || this.currentTrackIndex < 0) return;
+        list.splice(this.currentTrackIndex, 1);
+        this.currentTrackIndex = -1;
+        if (list.length > 0) {
+          this.playRandomTrack(this.activeMode);
+        } else {
+          this.notifyTrackLabel(this.getMissingLabel(this.activeMode));
+        }
+      });
+
+      this.seedManifestTracks();
     }
 
     loadMuteState() {
@@ -56,6 +113,7 @@
         if (this.ctx.state === "suspended") {
           this.ctx.resume().catch(() => {});
         }
+        this.ensureBgmAudioGraph();
         return true;
       }
 
@@ -75,7 +133,82 @@
       this.outputNode = compressor;
 
       this.noiseBuffer = this.createNoiseBuffer(1.0);
+      this.ensureBgmAudioGraph();
       return true;
+    }
+
+    /**
+     * Conecta bgmAudio a un grafo Web Audio (pasa-altos + pasa-bajos + eco distante)
+     * solo cuando la fuente es CORS-safe (blob: o http/https) para evitar silencios en file://.
+     */
+    ensureBgmAudioGraph() {
+      if (!this.ctx || this.bgmSourceNode || !this.currentTrackCorsSafe) {
+        return Boolean(this.bgmSourceNode);
+      }
+
+      try {
+        const source = this.ctx.createMediaElementSource(this.bgmAudio);
+
+        const highpass = this.ctx.createBiquadFilter();
+        highpass.type = "highpass";
+        highpass.frequency.setValueAtTime(20, this.ctx.currentTime);
+
+        const lowpass = this.ctx.createBiquadFilter();
+        lowpass.type = "lowpass";
+        lowpass.frequency.setValueAtTime(20000, this.ctx.currentTime);
+        lowpass.Q.setValueAtTime(0.7, this.ctx.currentTime);
+
+        const dryGain = this.ctx.createGain();
+        dryGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+
+        const echoDelay = this.ctx.createDelay(0.5);
+        echoDelay.delayTime.setValueAtTime(0.115, this.ctx.currentTime);
+
+        const echoFeedback = this.ctx.createGain();
+        echoFeedback.gain.setValueAtTime(0.28, this.ctx.currentTime);
+
+        const echoFilter = this.ctx.createBiquadFilter();
+        echoFilter.type = "lowpass";
+        echoFilter.frequency.setValueAtTime(620, this.ctx.currentTime);
+
+        const wetGain = this.ctx.createGain();
+        wetGain.gain.setValueAtTime(0, this.ctx.currentTime);
+
+        const bgmMaster = this.ctx.createGain();
+        bgmMaster.gain.setValueAtTime(this.muted ? 0 : 1.0, this.ctx.currentTime);
+
+        source.connect(highpass);
+        highpass.connect(lowpass);
+
+        // Rama directa
+        lowpass.connect(dryGain);
+        dryGain.connect(bgmMaster);
+
+        // Rama de ambiente distante ("a lo lejos")
+        lowpass.connect(echoDelay);
+        echoDelay.connect(echoFeedback);
+        echoFeedback.connect(echoDelay);
+        echoDelay.connect(echoFilter);
+        echoFilter.connect(wetGain);
+        wetGain.connect(bgmMaster);
+
+        bgmMaster.connect(this.ctx.destination);
+
+        this.bgmSourceNode = source;
+        this.bgmHighpass = highpass;
+        this.bgmLowpass = lowpass;
+        this.bgmDryGain = dryGain;
+        this.bgmEchoDelay = echoDelay;
+        this.bgmEchoFeedback = echoFeedback;
+        this.bgmEchoFilter = echoFilter;
+        this.bgmWetGain = wetGain;
+        this.bgmMasterGain = bgmMaster;
+
+        this.applyBgmSoundProfile(true);
+        return true;
+      } catch (_err) {
+        return false;
+      }
     }
 
     unlock() {
@@ -103,8 +236,11 @@
       if (this.ctx && this.masterGain) {
         this.masterGain.gain.setValueAtTime(this.muted ? 0 : 0.75, this.ctx.currentTime);
       }
+      if (this.ctx && this.bgmMasterGain) {
+        this.bgmMasterGain.gain.setValueAtTime(this.muted ? 0 : 1.0, this.ctx.currentTime);
+      }
       this.bgmAudio.muted = this.muted;
-      this.bgmAudio.volume = this.muted ? 0 : this.bgmVolume;
+      this.applyBgmSoundProfile(true);
       return this.muted;
     }
 
@@ -112,12 +248,75 @@
       return !this.muted && this.ensureContext();
     }
 
+    /**
+     * Activa o desactiva el efecto de música baja y lejana al perder (Game Over).
+     */
+    setDistantEffect(enabled, immediate) {
+      this.distantMode = Boolean(enabled);
+      this.applyBgmSoundProfile(Boolean(immediate));
+    }
+
+    applyBgmSoundProfile(immediate) {
+      const targetVol = this.muted
+        ? 0
+        : (this.bgmSourceNode
+            ? this.bgmVolume
+            : (this.distantMode ? this.distantVolume : this.bgmVolume));
+
+      this.bgmAudio.muted = this.muted;
+      this.bgmAudio.volume = targetVol;
+
+      if (!this.ctx || !this.bgmSourceNode) return;
+
+      const now = this.ctx.currentTime;
+      const timeConst = immediate ? 0.015 : 0.16;
+
+      const hpFreq = this.distantMode ? 240 : 20;
+      const lpFreq = this.distantMode ? 430 : 20000;
+      const lpQ = this.distantMode ? 1.15 : 0.7;
+      const dryVal = this.distantMode ? 0.22 : 1.0;
+      const wetVal = this.distantMode ? 0.18 : 0.0;
+
+      this.bgmHighpass.frequency.cancelScheduledValues(now);
+      this.bgmLowpass.frequency.cancelScheduledValues(now);
+      this.bgmLowpass.Q.cancelScheduledValues(now);
+      this.bgmDryGain.gain.cancelScheduledValues(now);
+      this.bgmWetGain.gain.cancelScheduledValues(now);
+
+      if (immediate) {
+        this.bgmHighpass.frequency.setValueAtTime(hpFreq, now);
+        this.bgmLowpass.frequency.setValueAtTime(lpFreq, now);
+        this.bgmLowpass.Q.setValueAtTime(lpQ, now);
+        this.bgmDryGain.gain.setValueAtTime(dryVal, now);
+        this.bgmWetGain.gain.setValueAtTime(wetVal, now);
+      } else {
+        this.bgmHighpass.frequency.setTargetAtTime(hpFreq, now, timeConst);
+        this.bgmLowpass.frequency.setTargetAtTime(lpFreq, now, timeConst);
+        this.bgmLowpass.Q.setTargetAtTime(lpQ, now, timeConst);
+        this.bgmDryGain.gain.setTargetAtTime(dryVal, now, timeConst);
+        this.bgmWetGain.gain.setTargetAtTime(wetVal, now, timeConst);
+      }
+    }
+
     // =========================================================================
-    // Reproductor de música local por modo (normal vs modo imposible)
+    // Reproductor de música local por modo (carpeta musica vs modo imposible)
     // =========================================================================
 
     normalizeMode(mode) {
       return mode === "impossible" ? "impossible" : "normal";
+    }
+
+    getMissingLabel(mode) {
+      const target = this.normalizeMode(mode || this.activeMode);
+      return target === "impossible"
+        ? 'CARGA CARPETA "modo imposible"'
+        : 'CARGA CARPETA "musica"';
+    }
+
+    notifyTrackLabel(label) {
+      if (typeof this.onTrackChange === "function") {
+        this.onTrackChange(label);
+      }
     }
 
     hasTracks(mode) {
@@ -125,21 +324,164 @@
       return this.playlists[target].length > 0;
     }
 
-    setMusicMode(mode) {
+    isTrackCorsSafe(track) {
+      return Boolean(track && (track.isObjectUrl || global.location.protocol !== "file:"));
+    }
+
+    buildRelativeTrack(folderPath, fileEntry) {
+      const cleanName = String(fileEntry || "").replace(/^\.?\//, "");
+      const fileName = cleanName.split("/").pop();
+      const basePath = cleanName.includes("/") ? cleanName.slice(0, cleanName.lastIndexOf("/")) : folderPath;
+      return {
+        name: fileName.replace(/\.[^/.]+$/, ""),
+        url: `${encodeURI(basePath)}/${encodeURIComponent(fileName)}`,
+        isObjectUrl: false
+      };
+    }
+
+    seedManifestTracks() {
+      const external = global.MiamiBreakerMusicManifest || {};
+      const modes = ["normal", "impossible"];
+      for (let m = 0; m < modes.length; m += 1) {
+        const mode = modes[m];
+        const fromDefault = Array.isArray(DEFAULT_PLAYLISTS[mode]) ? DEFAULT_PLAYLISTS[mode] : [];
+        const fromExternal = Array.isArray(external[mode]) ? external[mode] : [];
+        const combined = fromDefault.concat(fromExternal).filter((f) => AUDIO_EXT_REGEX.test(f));
+        if (combined.length > 0) {
+          this.playlists[mode] = combined.map((item) =>
+            this.buildRelativeTrack(FOLDER_PATHS[mode], item)
+          );
+        }
+      }
+    }
+
+    /**
+     * Intenta descubrir automáticamente archivos de "musica/" y "modo imposible/"
+     * cuando el juego se ejecuta sobre un servidor local (http/https).
+     */
+    async autoLoadLocalFolders() {
+      if (global.location.protocol === "file:" || typeof global.fetch !== "function") {
+        return { normal: this.playlists.normal.length, impossible: this.playlists.impossible.length };
+      }
+
+      const modes = ["normal", "impossible"];
+      for (let i = 0; i < modes.length; i += 1) {
+        const mode = modes[i];
+        if (this.playlists[mode].length > 0) continue;
+
+        const folder = FOLDER_PATHS[mode];
+        let discovered = await this.fetchJsonManifest(`${folder}/playlist.json`, folder);
+        if (discovered.length === 0) {
+          discovered = await this.fetchDirectoryAudioListing(`${folder}/`, folder);
+        }
+
+        if (discovered.length > 0) {
+          this.playlists[mode] = discovered;
+        }
+      }
+
+      if (typeof this.onPlaylistsLoaded === "function") {
+        this.onPlaylistsLoaded({
+          normal: this.playlists.normal.length,
+          impossible: this.playlists.impossible.length
+        });
+      }
+
+      if (this.hasTracks(this.activeMode) && !this.bgmAudio.src) {
+        this.notifyTrackLabel(
+          `${this.activeMode === "impossible" ? "IMPOSIBLE" : "MÚSICA"} LISTA (${this.playlists[this.activeMode].length})`
+        );
+      }
+
+      return { normal: this.playlists.normal.length, impossible: this.playlists.impossible.length };
+    }
+
+    async fetchJsonManifest(manifestUrl, folderPath) {
+      try {
+        const res = await global.fetch(encodeURI(manifestUrl));
+        if (!res.ok) return [];
+        const data = await res.json();
+        const items = Array.isArray(data) ? data : (Array.isArray(data.tracks) ? data.tracks : []);
+        return items
+          .filter((name) => typeof name === "string" && AUDIO_EXT_REGEX.test(name))
+          .map((name) => this.buildRelativeTrack(folderPath, name));
+      } catch (_err) {
+        return [];
+      }
+    }
+
+    async fetchDirectoryAudioListing(dirUrl, folderPath) {
+      try {
+        const res = await global.fetch(encodeURI(dirUrl));
+        if (!res.ok) return [];
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.includes("text/html")) return [];
+
+        const html = await res.text();
+        const doc = new global.DOMParser().parseFromString(html, "text/html");
+        const anchors = Array.from(doc.querySelectorAll("a[href]"));
+        const seen = new Set();
+        const tracks = [];
+
+        for (let i = 0; i < anchors.length; i += 1) {
+          const rawHref = anchors[i].getAttribute("href") || "";
+          const cleanHref = rawHref.split("?")[0].split("#")[0];
+          if (!AUDIO_EXT_REGEX.test(cleanHref)) continue;
+
+          let decoded = cleanHref;
+          try {
+            decoded = decodeURIComponent(cleanHref);
+          } catch (_e) {
+            // Usar sin decodificar si hay caracteres inválidos
+          }
+
+          const baseName = decoded.split("/").filter(Boolean).pop();
+          if (!baseName || seen.has(baseName)) continue;
+          seen.add(baseName);
+
+          tracks.push({
+            name: baseName.replace(/\.[^/.]+$/, ""),
+            url: encodeURI(`${folderPath}/${baseName}`),
+            isObjectUrl: false
+          });
+        }
+        return tracks;
+      } catch (_err) {
+        return [];
+      }
+    }
+
+    setMusicMode(mode, shouldAutoPlay = true) {
       const target = this.normalizeMode(mode);
-      if (this.activeMode === target) return;
+      if (this.activeMode === target) {
+        if (this.playlists[target].length === 0) {
+          this.notifyTrackLabel(this.getMissingLabel(target));
+        } else if (shouldAutoPlay && (!this.bgmAudio.src || this.bgmAudio.paused)) {
+          this.resumeBackgroundMusic();
+        } else if (!shouldAutoPlay && !this.bgmAudio.src) {
+          this.notifyTrackLabel(
+            `${target === "impossible" ? "IMPOSIBLE" : "MÚSICA"} LISTA (${this.playlists[target].length})`
+          );
+        }
+        return;
+      }
 
       this.activeMode = target;
       this.currentTrackIndex = -1;
       this.bgmAudio.pause();
       this.bgmAudio.removeAttribute("src");
+      this.bgmAudio.load();
 
       if (this.playlists[target].length > 0) {
-        this.playRandomTrack(target);
-      } else if (typeof this.onTrackChange === "function") {
-        this.onTrackChange(
-          target === "impossible" ? "CARGA MÚSICA: MODO IMPOSIBLE" : "SIN MÚSICA LOCAL"
-        );
+        if (shouldAutoPlay) {
+          this.playRandomTrack(target);
+        } else {
+          this.notifyTrackLabel(
+            `${target === "impossible" ? "IMPOSIBLE" : "MÚSICA"} LISTA (${this.playlists[target].length})`
+          );
+        }
+      } else {
+        this.notifyTrackLabel(this.getMissingLabel(target));
       }
     }
 
@@ -155,35 +497,103 @@
       if (this.activeMode === target) {
         this.bgmAudio.pause();
         this.bgmAudio.removeAttribute("src");
+        this.bgmAudio.load();
         this.currentTrackIndex = -1;
       }
     }
 
+    isValidAudioFile(file) {
+      return Boolean(file && (file.type.startsWith("audio/") || AUDIO_EXT_REGEX.test(file.name)));
+    }
+
+    toObjectTrack(file) {
+      return {
+        name: file.name.replace(/\.[^/.]+$/, ""),
+        url: global.URL.createObjectURL(file),
+        isObjectUrl: true
+      };
+    }
+
     setTracksFromFiles(fileList, mode) {
       const target = this.normalizeMode(mode || this.activeMode);
-      const audioExtensions = /\.(mp3|wav|ogg|m4a|flac|aac|webm|opus)$/i;
-      const validFiles = Array.from(fileList || []).filter(
-        (file) => file.type.startsWith("audio/") || audioExtensions.test(file.name)
-      );
+      const validFiles = Array.from(fileList || []).filter((f) => this.isValidAudioFile(f));
 
       if (validFiles.length === 0) {
         return 0;
       }
 
       this.clearPlaylist(target);
-      this.playlists[target] = validFiles.map((file) => ({
-        name: file.name.replace(/\.[^/.]+$/, ""),
-        url: global.URL.createObjectURL(file),
-        isObjectUrl: true
-      }));
+      this.playlists[target] = validFiles.map((file) => this.toObjectTrack(file));
 
-      this.activeMode = target;
-      this.playRandomTrack(target);
+      if (this.activeMode === target) {
+        this.playRandomTrack(target);
+      }
       return this.playlists[target].length;
+    }
+
+    /**
+     * Clasifica archivos cargados desde carpetas ("musica" vs "modo imposible")
+     * para asegurar que las pistas de modo imposible jamás suenen en otros modos.
+     */
+    setTracksFromDirectory(fileList, fallbackMode) {
+      const validFiles = Array.from(fileList || []).filter((f) => this.isValidAudioFile(f));
+      if (validFiles.length === 0) {
+        return { normal: 0, impossible: 0 };
+      }
+
+      const normalFiles = [];
+      const impossibleFiles = [];
+      const fallbackFiles = [];
+
+      for (let i = 0; i < validFiles.length; i += 1) {
+        const file = validFiles[i];
+        const rel = String(file.webkitRelativePath || "").replace(/\\/g, "/").toLowerCase();
+
+        if (/(^|\/)modo imposible\//.test(rel)) {
+          impossibleFiles.push(file);
+        } else if (/(^|\/)musica\//.test(rel)) {
+          normalFiles.push(file);
+        } else {
+          fallbackFiles.push(file);
+        }
+      }
+
+      if (normalFiles.length > 0) {
+        this.clearPlaylist("normal");
+        this.playlists.normal = normalFiles.map((f) => this.toObjectTrack(f));
+      }
+
+      if (impossibleFiles.length > 0) {
+        this.clearPlaylist("impossible");
+        this.playlists.impossible = impossibleFiles.map((f) => this.toObjectTrack(f));
+      }
+
+      // Si el usuario eligió una carpeta con otro nombre, solo carga en el modo actual
+      let assignedFallback = { normal: 0, impossible: 0 };
+      if (normalFiles.length === 0 && impossibleFiles.length === 0 && fallbackFiles.length > 0) {
+        const target = this.normalizeMode(fallbackMode || this.activeMode);
+        this.clearPlaylist(target);
+        this.playlists[target] = fallbackFiles.map((f) => this.toObjectTrack(f));
+        assignedFallback[target] = fallbackFiles.length;
+      }
+
+      if (this.hasTracks(this.activeMode)) {
+        this.playRandomTrack(this.activeMode);
+      } else {
+        this.notifyTrackLabel(this.getMissingLabel(this.activeMode));
+      }
+
+      return {
+        normal: normalFiles.length || assignedFallback.normal,
+        impossible: impossibleFiles.length || assignedFallback.impossible
+      };
     }
 
     playRandomTrack(mode) {
       const target = this.normalizeMode(mode || this.activeMode);
+      // Bloquear reproducción cruzada entre modos
+      if (target !== this.activeMode) return null;
+
       const list = this.playlists[target];
       if (list.length === 0) return null;
 
@@ -194,14 +604,15 @@
 
       this.currentTrackIndex = nextIndex;
       const track = list[nextIndex];
+      this.currentTrackCorsSafe = this.isTrackCorsSafe(track);
+
       this.bgmAudio.src = track.url;
-      this.bgmAudio.muted = this.muted;
-      this.bgmAudio.volume = this.muted ? 0 : this.bgmVolume;
+      this.ensureBgmAudioGraph();
+      this.applyBgmSoundProfile(true);
       this.bgmAudio.play().catch(() => {});
 
-      if (typeof this.onTrackChange === "function") {
-        this.onTrackChange(track.name);
-      }
+      const prefix = target === "impossible" ? "[IMPOSIBLE] " : "";
+      this.notifyTrackLabel(`${prefix}${track.name}`);
       return track.name;
     }
 
@@ -215,8 +626,11 @@
       const list = this.playlists[this.activeMode];
       if (list.length === 0) {
         this.pauseBackgroundMusic();
+        this.notifyTrackLabel(this.getMissingLabel(this.activeMode));
         return;
       }
+      this.ensureBgmAudioGraph();
+      this.applyBgmSoundProfile(false);
       if (this.bgmAudio.src && this.bgmAudio.paused) {
         this.bgmAudio.play().catch(() => {});
       } else if (!this.bgmAudio.src) {

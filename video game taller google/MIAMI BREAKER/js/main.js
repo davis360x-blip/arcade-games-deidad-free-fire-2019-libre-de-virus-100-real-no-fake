@@ -42,7 +42,9 @@
     btnPrimary: document.getElementById("btn-primary"),
     btnPause: document.getElementById("btn-pause"),
     btnSound: document.getElementById("btn-sound"),
+    btnLoadFolders: document.getElementById("btn-load-folders"),
     btnShuffleMusic: document.getElementById("btn-shuffle-music"),
+    musicFolderInput: document.getElementById("music-folder-input"),
     musicInput: document.getElementById("music-file-input"),
     btnLeft: document.getElementById("btn-left"),
     btnRight: document.getElementById("btn-right"),
@@ -58,6 +60,14 @@
   const audio = new HotlineAudio();
   audio.onTrackChange = (trackName) => {
     ui.trackNow.textContent = `♪ ${trackName}`;
+  };
+  audio.onPlaylistsLoaded = () => {
+    updateDifficultyUI();
+    const mode = getAudioModeForDifficulty();
+    if (!game.inLauncher && game.state !== "paused" && audio.hasTracks(mode)) {
+      audio.setDistantEffect(game.state === "gameover", true);
+      audio.resumeBackgroundMusic();
+    }
   };
 
   function loadStoredValue(key, fallback) {
@@ -230,6 +240,7 @@
     const audioMode = getAudioModeForDifficulty();
     audio.unlock();
     audio.setMusicMode(audioMode);
+    audio.setDistantEffect(false);
     audio.playStart();
     if (audio.hasTracks(audioMode)) {
       audio.resumeBackgroundMusic();
@@ -246,7 +257,7 @@
     hideOverlay();
 
     if (audioMode === "impossible" && !audio.hasTracks("impossible")) {
-      game.effects.triggerBanner("CARGA MÚSICA IMPOSIBLE", PALETTE.yellow, 1.6);
+      game.effects.triggerBanner("CARGA: MODO IMPOSIBLE", PALETTE.yellow, 1.6);
     }
 
     updateHud();
@@ -254,8 +265,13 @@
 
   function triggerGameOver(customKicker) {
     const diff = getDifficultyConfig(game.difficulty);
+    const audioMode = getAudioModeForDifficulty();
     game.state = "gameover";
-    audio.pauseBackgroundMusic();
+    // Mantener la música sonando baja y apagada ("a lo lejos") al perder
+    audio.setDistantEffect(true);
+    if (audio.hasTracks(audioMode)) {
+      audio.resumeBackgroundMusic();
+    }
     audio.playGameOver();
     syncHighScore();
     showOverlay(
@@ -282,6 +298,7 @@
       updateHud();
     } else if (game.state === "paused") {
       audio.unlock();
+      audio.setDistantEffect(false);
       audio.resumeBackgroundMusic();
       game.state = "playing";
       hideOverlay();
@@ -295,13 +312,21 @@
     updateSoundButton();
   }
 
+  function openMusicPickerForCurrentMode() {
+    if (ui.musicFolderInput && "webkitdirectory" in ui.musicFolderInput) {
+      ui.musicFolderInput.click();
+    } else {
+      ui.musicInput.click();
+    }
+  }
+
   function handleShuffleMusicClick() {
     const mode = getAudioModeForDifficulty();
     audio.unlock();
     audio.setMusicMode(mode);
 
     if (!audio.hasTracks(mode)) {
-      ui.musicInput.click();
+      openMusicPickerForCurrentMode();
       return;
     }
     const trackName = audio.playRandomTrack(mode);
@@ -806,6 +831,9 @@
     const config = getDifficultyConfig(diffKey);
     game.difficulty = config.key;
     saveStoredValue(DIFFICULTY_KEY, config.key);
+    if (game.state === "menu") {
+      audio.setDistantEffect(false);
+    }
     audio.setMusicMode(getAudioModeForDifficulty());
 
     if (game.state === "menu") {
@@ -816,7 +844,13 @@
   }
 
   function openBreakoutGame() {
+    const audioMode = getAudioModeForDifficulty();
     audio.unlock();
+    audio.setDistantEffect(false, true);
+    audio.setMusicMode(audioMode);
+    if (audio.hasTracks(audioMode)) {
+      audio.resumeBackgroundMusic();
+    }
     audio.playStart();
     game.inLauncher = false;
     ui.launcherScreen.classList.add("is-hidden");
@@ -834,6 +868,7 @@
   }
 
   function backToLauncher() {
+    audio.setDistantEffect(false, true);
     audio.pauseBackgroundMusic();
     input.left = false;
     input.right = false;
@@ -860,6 +895,12 @@
     ui.btnPrimary.addEventListener("click", handlePrimaryAction);
     ui.btnPause.addEventListener("click", togglePause);
     ui.btnSound.addEventListener("click", handleToggleSound);
+    if (ui.btnLoadFolders) {
+      ui.btnLoadFolders.addEventListener("click", () => {
+        audio.unlock();
+        openMusicPickerForCurrentMode();
+      });
+    }
     ui.btnShuffleMusic.addEventListener("click", handleShuffleMusicClick);
 
     ui.diffButtons.forEach((btn) => {
@@ -869,11 +910,29 @@
       });
     });
 
+    if (ui.musicFolderInput) {
+      ui.musicFolderInput.addEventListener("change", (event) => {
+        const mode = getAudioModeForDifficulty();
+        const counts = audio.setTracksFromDirectory(event.target.files, mode);
+        if (counts.normal > 0 || counts.impossible > 0) {
+          game.effects.triggerBanner(
+            `AUDIO: ${counts.normal} NORMAL / ${counts.impossible} IMPOSIBLE`,
+            PALETTE.cyan,
+            1.4
+          );
+          updateDifficultyUI();
+        } else {
+          ui.trackNow.textContent = "♪ NO SE DETECTÓ AUDIO EN CARPETA";
+        }
+        event.target.value = "";
+      });
+    }
+
     ui.musicInput.addEventListener("change", (event) => {
       const mode = getAudioModeForDifficulty();
       const count = audio.setTracksFromFiles(event.target.files, mode);
       if (count > 0) {
-        ui.btnShuffleMusic.textContent = "REPRODUCCIÓN ALEATORIA DE MÚSICA ▶▶";
+        updateDifficultyUI();
       } else {
         ui.trackNow.textContent = "♪ NO SE DETECTÓ AUDIO VÁLIDO";
       }
@@ -940,7 +999,8 @@
     });
   }
 
-  audio.setMusicMode(getAudioModeForDifficulty());
+  audio.setMusicMode(getAudioModeForDifficulty(), false);
+  audio.autoLoadLocalFolders();
   loadLevel(1);
   registerEvents();
   global.requestAnimationFrame(gameLoop);
